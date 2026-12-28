@@ -1,0 +1,141 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#0d131c">
+<title>Bybit Wave Scanner</title>
+<style>
+:root{color-scheme:dark;--bg:#0d131c;--card:#161f2c;--line:#2a3749;--tx:#e8edf4;--mut:#8b9ab0;--acc:#f2b33d;--up:#4cc38a;--dn:#e5606b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,sans-serif;padding:calc(env(safe-area-inset-top) + 14px) 14px calc(env(safe-area-inset-bottom) + 30px);max-width:640px;margin:auto}
+h1{font-size:19px;margin:0 0 12px}button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px}
+.row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1}.on{border-color:var(--acc);color:var(--acc)}#go{background:var(--acc);color:#14100a;font-weight:700}
+progress{width:100%;height:5px;accent-color:var(--acc)}small,.m{color:var(--mut)}label{display:flex;justify-content:space-between;align-items:center;margin:6px 0}input[type=number]{width:96px}
+.c{background:var(--card);border-radius:12px;padding:12px;margin:8px 0}.h{display:flex;justify-content:space-between}.g{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;font-size:13px;margin:6px 0}
+a{color:var(--acc)}svg{width:100%;height:110px}
+</style></head><body>
+<h1>Bybit Wave Scanner</h1>
+<div class="row" id="tabs"></div>
+<div class="row"><button id="go">START SCAN</button><button id="stop">STOP</button></div>
+<progress id="bar" value="0" max="1"></progress><div class="m" id="st">Нажми START SCAN</div>
+<details class="c"><summary>Настройки</summary>
+<label>Порог разворота волны (больше = крупнее волны)<input type="number" id="k" value="2.5" step="0.5" min="1"></label>
+<label>Мин. импульс, %<input type="number" id="imp" value="1.5" step="0.5"></label>
+<label>Дистанция до уровня, %<input type="number" id="dist" value="1.5" step="0.5"></label>
+<label>Свечей в анализе<input type="number" id="bars" value="200" step="50" min="60" max="900"></label>
+<button id="bt">Проверить на истории (40 самых торгуемых пар)</button></details>
+<div id="out"></div>
+<script>
+/*CORE*/
+function detect(c,s){
+ if(c.length<40)return null;
+ const r=c.map(x=>(x[2]-x[3])/x[4]).sort((a,b)=>a-b),th=Math.max(.002,s.k*r[r.length>>1]);
+ let p=[],d=0,H=0,L=0;
+ const hi=i=>({i,p:c[i][2],t:1}),lo=i=>({i,p:c[i][3],t:-1});
+ for(let i=1;i<c.length;i++){const h=c[i][2],l=c[i][3];
+  if(!d){if(h>c[H][2])H=i;if(l<c[L][3])L=i;
+   if(H>L&&c[H][2]/c[L][3]-1>=th){p.push(lo(L));d=1}else if(L>H&&1-c[L][3]/c[H][2]>=th){p.push(hi(H));d=-1}}
+  else if(d>0){if(h>c[H][2])H=i;else if(1-l/c[H][2]>=th){p.push(hi(H));d=-1;L=i}}
+  else{if(l<c[L][3])L=i;else if(h/c[L][3]-1>=th){p.push(lo(L));d=1;H=i}}
+ }
+ // мелкий отскок внутри второй коррекции не считаем новой волной
+ let n;while((n=p.length)>=4&&p[n-1].t>0&&p[n-1].p<p[n-3].p&&p[n-2].p>p[n-4].p)p.length=n-2;
+ if(p.length&&p[p.length-1].t<0)p.pop();
+ if(p.length<4)return null;
+ const [a,b,e,f]=p.slice(-4);
+ let k=a.i;for(let i=Math.max(0,a.i-80);i<a.i;i++)if(c[i][2]>c[k][2])k=i;
+ for(let i=k;i<a.i;i++)if(c[i][3]<a.p)return null;
+ const P=c[c.length-1][4],top=c[k][2],imp=s.imp/100,md=s.dist/100;
+ const K=1-a.p/top,w1=b.p/a.p-1,w2=f.p/e.p-1,ret=(f.p-P)/(f.p-e.p),dist=P/e.p-1;
+ if(K<imp||w1<imp||w2<imp||e.p<=a.p||f.p<=b.p||top-a.p<=b.p-e.p)return null;
+ if(f.i>=c.length-1||ret<.35||Math.abs(dist)>md||P<=a.p)return null;
+ return{P,dist,w2,c2:1-P/f.p,L1:e.p,H2:f.p,L0:a.p,t2:c[f.i][0],pts:[{i:k,p:top},a,b,e,f,{i:c.length-1,p:P}]};
+}
+/*END*/
+const $=id=>document.getElementById(id),TF=['1','5','15'],res={1:[],5:[],15:[]},cache=new Map();
+let tab='1',ctl=null,base='https://api.bybit.com',next=0;
+const cfg=()=>({k:+$('k').value,imp:+$('imp').value,dist:+$('dist').value,bars:Math.min(900,Math.max(60,+$('bars').value))});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function api(path,sig){
+ for(let t=0;;t++){
+  const w=Math.max(0,next-Date.now());next=Date.now()+w+30;await sleep(w);
+  if(sig.aborted)throw new DOMException('','AbortError');
+  const tm=new AbortController,id=setTimeout(()=>tm.abort(),10000),ab=()=>tm.abort();sig.addEventListener('abort',ab);
+  try{const r=await fetch(base+path,{signal:tm.signal});
+   if(r.status===403){next=Date.now()+600000;throw Error('403: лимит или блокировка IP, подожди 10 минут')}
+   const j=await r.json();if(j.retCode!==0)throw Error(j.retMsg);return j.result;
+  }catch(e){if(sig.aborted||t>=3||String(e.message).startsWith('403'))throw e;
+   if(t===1)base=base.includes('bytick')?'https://api.bybit.com':'https://api.bytick.com';
+   await sleep(700*(t+1));
+  }finally{clearTimeout(id);sig.removeEventListener('abort',ab)}
+ }
+}
+async function klines(sym,tf,n,sig){
+ const key=sym+tf,old=cache.get(key);
+ const get=async l=>((await api(`/v5/market/kline?category=spot&symbol=${sym}&interval=${tf}&limit=${l}`,sig)).list||[]).map(x=>x.slice(0,5).map(Number)).reverse();
+ let d;
+ if(old&&old.length>=n){const f=await get(5);
+  if(f.length&&f[0][0]<=old[old.length-1][0])d=old.filter(x=>x[0]<f[0][0]).concat(f)}
+ d=(d||await get(Math.min(1000,n+1))).slice(-n-1);cache.set(key,d);return d;
+}
+async function universe(sig){
+ const info=await api('/v5/market/instruments-info?category=spot',sig),tk=await api('/v5/market/tickers?category=spot',sig);
+ const turn=new Map(tk.list.map(x=>[x.symbol,+x.turnover24h]));
+ return info.list.filter(x=>x.quoteCoin==='USDT'&&x.status==='Trading').sort((a,b)=>(turn.get(b.symbol)||0)-(turn.get(a.symbol)||0));
+}
+async function pool(a,fn){let i=0;await Promise.all(Array.from({length:6},async()=>{while(i<a.length)await fn(a[i++])}))}
+function chart(c,pts){
+ const from=Math.max(0,pts[0].i-5),v=c.slice(from),mx=Math.max(...v.map(x=>x[2])),mn=Math.min(...v.map(x=>x[3]));
+ const X=i=>((i-from)/v.length*300).toFixed(1),Y=p=>(105-(p-mn)/(mx-mn||1)*100).toFixed(1);
+ return`<svg viewBox="0 0 300 110" preserveAspectRatio="none">${v.map((x,j)=>`<path d="M${X(from+j)} ${Y(x[2])}V${Y(x[3])}" stroke="${x[4]>=x[1]?'#4cc38a':'#e5606b'}" stroke-width="2"/>`).join('')}<polyline fill="none" stroke="#f2b33d" stroke-width="1.5" points="${pts.map(q=>X(q.i)+','+Y(q.p)).join(' ')}"/><path d="M0 ${Y(pts[3].p)}H300" stroke="#8b9ab0" stroke-dasharray="4"/></svg>`;
+}
+const pc=x=>(x*100).toFixed(2)+'%';
+function render(){
+ $('tabs').innerHTML=TF.map(t=>`<button class="${t===tab?'on':''}" data-t="${t}">${t} MIN · ${res[t].length}</button>`).join('');
+ const a=[...res[tab]].sort((x,y)=>Math.abs(x.dist)-Math.abs(y.dist));
+ $('out').innerHTML=a.map(o=>`<div class="c"><div class="h"><b>${o.base}/USDT</b><span>${o.P}</span></div>
+ <div style="color:${o.dist<0?'var(--dn)':'var(--up)'}">${o.dist<0?'Ниже уровня':o.dist*100<=cfg().dist/3?'У уровня':'Приближается'}${o.pre?' · предварительно (незакрытая свеча)':''}</div>
+ <div class="g"><span>До минимума К1: ${pc(o.dist)}</span><span>Коррекция 2: ${pc(o.c2)}</span><span>Волна 2: ${pc(o.w2)}</span><span>${tab} мин, найден ${o.at}</span></div>
+ ${o.svg}<a target="_blank" href="https://www.bybit.com/ru-RU/trade/spot/${encodeURIComponent(o.base)}/USDT">Открыть график на Bybit</a></div>`).join('')||'<p class="m">Пока нет совпадений на этом таймфрейме.</p>';
+}
+$('tabs').onclick=e=>{if(e.target.dataset.t){tab=e.target.dataset.t;render()}};
+const seen=new Map();
+async function scan(sig){
+ const s=cfg(),list=await universe(sig);
+ for(const tf of TF){let done=0,err=0;const found=[];
+  await pool(list,async x=>{
+   try{const c=await klines(x.symbol,tf,s.bars,sig),m=detect(c,s);
+    if(m){const live=c[c.length-1][0]+tf*60000>Date.now(),cl=live?detect(c.slice(0,-1),s):m,key=x.symbol+tf+m.t2;
+     if(!seen.has(key))seen.set(key,new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}));
+     found.push({...m,base:x.baseCoin,pre:!cl||cl.t2!==m.t2,at:seen.get(key),svg:chart(c,m.pts)})}
+   }catch(e){if(sig.aborted)throw e;err++}
+   $('bar').value=++done/list.length;$('st').textContent=`${tf} мин: ${done}/${list.length}${err?', ошибок '+err:''}`;
+  });
+  res[tf]=found;render();
+ }
+}
+async function backtest(sig){
+ const s=cfg(),list=(await universe(sig)).slice(0,40),all=[];let done=0;
+ for(const x of list){
+  const c=(await klines(x.symbol,tab,1000,sig)).slice(0,-1),used=new Set();
+  for(let i=s.bars;i<c.length-1;i++){
+   const w=c.slice(i-s.bars,i+1),m=detect(w,s);if(!m||used.has(m.t2))continue;used.add(m.t2);
+   const stop=m.L1*(1-s.dist/100);if(m.P<=stop)continue;
+   let r=0,j=i+1;for(;j<c.length&&j<=i+100;j++){if(c[j][3]<=stop){r=-1;break}if(c[j][2]>m.H2){r=1;break}}
+   all.push({r,rnd:(m.P-stop)/(m.H2-stop),name:x.baseCoin,c:c.slice(i-s.bars,j+1),pts:m.pts});
+  }
+  $('bar').value=++done/list.length;$('st').textContent=`История ${tab} мин: ${done}/${list.length}, сигналов ${all.length}`;await sleep(0);
+ }
+ const ok=all.filter(a=>a.r===1),no=all.filter(a=>a.r===-1),n=ok.length+no.length;
+ $('out').innerHTML=`<div class="c"><b>Проверка на истории, ${tab} мин</b><p>Сигналов: ${all.length}. Обновили максимум волны 2: ${ok.length}. Сначала пробили уровень с запасом: ${no.length}. Без исхода: ${all.length-n}.</p>
+ ${n?`<p>Доля успехов: <b>${pc(ok.length/n)}</b>. Случайное блуждание при тех же расстояниях дало бы около ${pc(all.filter(a=>a.r).reduce((q,a)=>q+a.rnd,0)/n)}. Преимущество есть, только если первое заметно выше второго. Комиссии не учтены.</p>`:''}</div>`+
+ [...ok.slice(-3),...no.slice(-3)].map(a=>`<div class="c"><b>${a.name}</b> — ${a.r>0?'сработал':'ложный'}${chart(a.c,a.pts)}</div>`).join('');
+}
+async function run(job,loop){
+ if(ctl)ctl.abort();const me=ctl=new AbortController;
+ try{do{await job(me.signal);if(!loop)break;$('st').textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU')+', повтор через 30 с';
+   for(let i=0;i<30&&!me.signal.aborted;i++)await sleep(1000)}while(!me.signal.aborted)}
+ catch(e){if(!me.signal.aborted){me.abort();$('st').textContent='Ошибка: '+e.message+'. Проверь интернет или VPN.'}}
+}
+$('go').onclick=()=>run(scan,true);
+$('bt').onclick=()=>run(backtest);
+$('stop').onclick=()=>{if(ctl)ctl.abort();$('st').textContent='Остановлено'};
+render();
+</script></body></html>
