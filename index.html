@@ -49,7 +49,8 @@ function detect(c,s){
   corr=K>=imp&&top-a.p>b.p-e.p&&!c.slice(k,a.i).some(x=>x[3]<a.p);
  if(!(flat||corr)||w1<imp||w2<imp||e.p<=a.p||f.p<=b.p)return null;
  if(f.i>=c.length-1||ret<.35||Math.abs(dist)>md||P<=a.p)return null;
- return{from:flat?'из стагнации':'после коррекции',P,dist,w2,c2:1-P/f.p,L1:e.p,H2:f.p,L0:a.p,t2:c[f.i][0],pts:[flat?a:{i:k,p:top},a,b,e,f,{i:c.length-1,p:P}]};
+ let m=f.i+1;for(let i=m;i<c.length;i++)if(c[i][3]<=c[m][3])m=i;
+ return{pause:c.length-1-m>=3,from:flat?'из стагнации':'после коррекции',P,dist,w2,c2:1-P/f.p,L1:e.p,H2:f.p,L0:a.p,t2:c[f.i][0],pts:[flat?a:{i:k,p:top},a,b,e,f,{i:c.length-1,p:P}]};
 }
 /*END*/
 const $=id=>document.getElementById(id),TF=['1','5','15'],res={1:[],5:[],15:[]},cache=new Map();
@@ -92,14 +93,16 @@ function chart(c,pts){
 const pc=x=>(x*100).toFixed(2)+'%';
 function render(){
  $('tabs').innerHTML=TF.map(t=>`<button class="${t===tab?'on':''}" data-t="${t}">${t} MIN · ${res[t].length}</button>`).join('');
- const a=[...res[tab]].sort((x,y)=>Math.abs(x.dist)-Math.abs(y.dist));
+ const a=[...res[tab]].sort((x,y)=>y.pause-x.pause||Math.abs(x.dist)-Math.abs(y.dist));
  $('out').innerHTML=a.map(o=>`<div class="c"><div class="h"><b>${o.base}/USDT</b><span>${o.P}</span></div>
  <div style="color:${o.dist<0?'var(--dn)':'var(--up)'}">${o.dist<0?'Ниже уровня':o.dist*100<=cfg().dist/3?'У уровня':'Приближается'}· ${o.from}${o.pre?' · предварительно (незакрытая свеча)':''}</div>
+ ${o.pause?'<div style="color:var(--acc);font-weight:700">● СИГНАЛ: коррекция 2 притормозила</div>':''}
  <div class="g"><span>До минимума К1: ${pc(o.dist)}</span><span>Коррекция 2: ${pc(o.c2)}</span><span>Волна 2: ${pc(o.w2)}</span><span>${tab} мин, найден ${o.at}</span></div>
  ${o.svg}<a target="_blank" href="https://www.bybit.com/ru-RU/trade/spot/${encodeURIComponent(o.base)}/USDT">Открыть график на Bybit</a></div>`).join('')||'<p class="m">Пока нет совпадений на этом таймфрейме.</p>';
 }
 $('tabs').onclick=e=>{if(e.target.dataset.t){tab=e.target.dataset.t;render()}};
-const seen=new Map();
+const seen=new Map(),rang=new Set();let au=null;
+function beep(){if(!au)return;const o=au.createOscillator();o.frequency.value=880;o.connect(au.destination);o.start();o.stop(au.currentTime+.25)}
 async function scan(sig){
  const s=cfg(),list=await universe(sig);
  for(const tf of TF){let done=0,err=0;const found=[];
@@ -107,6 +110,7 @@ async function scan(sig){
    try{const c=await klines(x.symbol,tf,s.bars,sig),m=detect(c,s);
     if(m){const live=c[c.length-1][0]+tf*60000>Date.now(),cl=live?detect(c.slice(0,-1),s):m,key=x.symbol+tf+m.t2;
      if(!seen.has(key))seen.set(key,new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}));
+     if(m.pause&&!rang.has(key)){rang.add(key);beep()}
      found.push({...m,base:x.baseCoin,pre:!cl||cl.t2!==m.t2,at:seen.get(key),svg:chart(c,m.pts)})}
    }catch(e){if(sig.aborted)throw e;err++}
    $('bar').value=++done/list.length;$('st').textContent=`${tf} мин: ${done}/${list.length}${err?', ошибок '+err:''}`;
@@ -137,7 +141,7 @@ async function run(job,loop){
    for(let i=0;i<30&&!me.signal.aborted;i++)await sleep(1000)}while(!me.signal.aborted)}
  catch(e){if(!me.signal.aborted){me.abort();$('st').textContent='Ошибка: '+e.message+'. Проверь интернет или VPN.'}}
 }
-$('go').onclick=()=>run(scan,true);
+$('go').onclick=()=>{au=au||new(window.AudioContext||window.webkitAudioContext)();au.resume();run(scan,true)};
 $('bt').onclick=()=>run(backtest);
 $('stop').onclick=()=>{if(ctl)ctl.abort();$('st').textContent='Остановлено'};
 render();
