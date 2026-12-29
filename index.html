@@ -5,11 +5,11 @@
 <style>
 :root{color-scheme:dark;--bg:#0d131c;--card:#161f2c;--line:#2a3749;--tx:#e8edf4;--mut:#8b9ab0;--acc:#f2b33d;--up:#4cc38a;--dn:#e5606b}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,sans-serif;padding:calc(env(safe-area-inset-top) + 14px) 14px calc(env(safe-area-inset-bottom) + 30px);max-width:640px;margin:auto}
-h1{font-size:19px;margin:0 0 12px}button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px}
+h1{font-size:19px;margin:0 0 12px}button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px}
 .row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1}.on{border-color:var(--acc);color:var(--acc)}#go{background:var(--acc);color:#14100a;font-weight:700}
 progress{width:100%;height:5px;accent-color:var(--acc)}small,.m{color:var(--mut)}label{display:flex;justify-content:space-between;align-items:center;margin:6px 0}input[type=number]{width:96px}
 .c{background:var(--card);border-radius:12px;padding:12px;margin:8px 0}.h{display:flex;justify-content:space-between}.g{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;font-size:13px;margin:6px 0}
-a{color:var(--acc)}svg{width:100%;height:110px}
+a{color:var(--acc)}svg{width:100%;height:auto;display:block;margin:6px 0}
 </style></head><body>
 <h1>Bybit Wave Scanner</h1>
 <div class="row" id="tabs"></div>
@@ -18,7 +18,10 @@ a{color:var(--acc)}svg{width:100%;height:110px}
 <details class="c"><summary>Настройки</summary>
 <label>Порог разворота волны (больше = крупнее волны)<input type="number" id="k" value="2.5" step="0.5" min="1"></label>
 <label>Мин. импульс, %<input type="number" id="imp" value="1.5" step="0.5"></label>
-<label>Дистанция до уровня, %<input type="number" id="dist" value="3" step="0.5"></label>
+<label>Глубина коррекции 2<select id="depth"><option value="38">38%</option><option value="50" selected>50%</option><option value="62">62%</option><option value="70">70%</option></select></label>
+<label>Автосканирование<input type="checkbox" id="auto" checked></label>
+<label>Интервал<select id="int"><option value="15">15 с</option><option value="30" selected>30 с</option><option value="60">1 мин</option><option value="120">2 мин</option><option value="300">5 мин</option></select></label>
+<button id="clr">Очистить историю вкладки</button>
 <label>Свечей в анализе<input type="number" id="bars" value="200" step="50" min="60" max="900"></label>
 <button id="bt">Проверить на истории (40 самых торгуемых пар)</button></details>
 <div id="out"></div>
@@ -35,27 +38,45 @@ function detect(c,s){
   else if(d>0){if(h>c[H][2])H=i;else if(1-l/c[H][2]>=th){p.push(hi(H));d=-1;L=i}}
   else{if(l<c[L][3])L=i;else if(h/c[L][3]-1>=th){p.push(lo(L));d=1;H=i}}
  }
+ if(d>0)p.push(hi(H));
  // мелкий отскок внутри второй коррекции не считаем новой волной
  let n;while((n=p.length)>=4&&p[n-1].t>0&&p[n-1].p<p[n-3].p&&p[n-2].p>p[n-4].p)p.length=n-2;
  if(p.length&&p[p.length-1].t<0)p.pop();
  if(p.length<4)return null;
  const [a,b,e,f]=p.slice(-4);
  let k=a.i;for(let i=Math.max(0,a.i-80);i<a.i;i++)if(c[i][2]>c[k][2])k=i;
- const P=c[c.length-1][4],top=c[k][2],imp=s.imp/100,md=s.dist/100;
+ const P=c[c.length-1][4],top=c[k][2],imp=s.imp/100;
  const K=1-a.p/top,w1=b.p/a.p-1,w2=f.p/e.p-1,ret=(f.p-P)/(f.p-e.p),dist=P/e.p-1;
   // старт: после коррекции или из стагнации (узкий боковик перед волной 1)
  const q=c.slice(Math.max(0,a.i-20),a.i),
   flat=q.length>=10&&Math.max(...q.map(x=>x[2]))-Math.min(...q.map(x=>x[3]))<=.6*(b.p-a.p),
   corr=K>=imp&&top-a.p>b.p-e.p&&!c.slice(k,a.i).some(x=>x[3]<a.p);
  if(!(flat||corr)||w1<imp||w2<imp||e.p<=a.p||f.p<=b.p)return null;
- if(f.i>=c.length-1||ret<.35||Math.abs(dist)>md||P<=a.p)return null;
- let m=f.i+1;for(let i=m;i<c.length;i++)if(c[i][3]<=c[m][3])m=i;
- return{pause:c.length-1-m>=3,from:flat?'из стагнации':'после коррекции',P,dist,w2,c2:1-P/f.p,L1:e.p,H2:f.p,L0:a.p,t2:c[f.i][0],pts:[flat?a:{i:k,p:top},a,b,e,f,{i:c.length-1,p:P}]};
+ if(f.i>=c.length-1||ret<s.depth/100)return null;
+ for(let i=f.i+1;i<c.length;i++)if(c[i][3]<e.p)return null;
+ return{th,t1:c[e.i][0],from:flat?'из стагнации':'после коррекции',P,dist,w2,c2:1-P/f.p,L1:e.p,H2:f.p,L0:a.p,t2:c[f.i][0],pts:[flat?a:{i:k,p:top},a,b,e,f,{i:c.length-1,p:P}]};
 }
 /*END*/
-const $=id=>document.getElementById(id),TF=['1','5','15'],res={1:[],5:[],15:[]},cache=new Map();
-let tab='1',ctl=null,base='https://api.bybit.com',next=0;
-const cfg=()=>({k:+$('k').value,imp:+$('imp').value,dist:+$('dist').value,bars:Math.min(900,Math.max(60,+$('bars').value))});
+/*STATUS*/
+function track(o,c){
+ let lo=Infinity,st='EARLY HL';
+ for(const x of c){if(x[0]<=o.t2)continue;
+  if(x[3]<o.L1){st='INVALID';break}
+  if(x[3]<lo){lo=x[3];if(st!=='HL2 CONFIRMED')st='EARLY HL'}
+  else if(x[2]>=lo*(1+o.th)||x[2]>o.H2)st='HL2 CONFIRMED'}
+ return st;
+}
+/*ENDSTATUS*/
+const $=id=>document.getElementById(id),TF=['1','5','15'];
+let tab='1',ctl=null,base='https://api.bybit.com',next=0,au=null,H={1:{},5:{},15:{}};
+const cache=new Map(),IDS=['k','imp','depth','bars','int','auto'];
+try{Object.assign(H,JSON.parse(localStorage.getItem('ws_hist'))||{});const v=JSON.parse(localStorage.getItem('ws_set'))||{};for(const i in v)$(i)[i==='auto'?'checked':'value']=v[i]}catch(e){}
+function save(){
+ for(const t of TF){const a=Object.entries(H[t]).sort((x,y)=>y[1].seen-x[1].seen);H[t]=Object.fromEntries(a.slice(0,150))}
+ try{localStorage.setItem('ws_hist',JSON.stringify(H))}catch(e){$('st').textContent='Память браузера заполнена: очисти историю'}
+}
+IDS.forEach(i=>$(i).onchange=()=>{try{localStorage.setItem('ws_set',JSON.stringify(Object.fromEntries(IDS.map(j=>[j,$(j)[j==='auto'?'checked':'value']]))))}catch(e){}});
+const cfg=()=>({k:+$('k').value,imp:+$('imp').value,depth:+$('depth').value,bars:Math.min(900,Math.max(60,+$('bars').value))});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function api(path,sig){
  for(let t=0;;t++){
@@ -80,43 +101,50 @@ async function klines(sym,tf,n,sig){
  d=(d||await get(Math.min(1000,n+1))).slice(-n-1);cache.set(key,d);return d;
 }
 async function universe(sig){
- const info=await api('/v5/market/instruments-info?category=spot',sig),tk=await api('/v5/market/tickers?category=spot',sig);
- const turn=new Map(tk.list.map(x=>[x.symbol,+x.turnover24h]));
- return info.list.filter(x=>x.quoteCoin==='USDT'&&x.status==='Trading').sort((a,b)=>(turn.get(b.symbol)||0)-(turn.get(a.symbol)||0));
+ let all=[],cur='';
+ do{const r=await api('/v5/market/instruments-info?category=spot'+(cur?'&cursor='+encodeURIComponent(cur):''),sig);all=all.concat(r.list);cur=r.nextPageCursor}while(cur);
+ const tk=await api('/v5/market/tickers?category=spot',sig),turn=new Map(tk.list.map(x=>[x.symbol,+x.turnover24h]));
+ return all.filter(x=>x.quoteCoin==='USDT'&&x.status==='Trading').sort((a,b)=>(turn.get(b.symbol)||0)-(turn.get(a.symbol)||0));
 }
 async function pool(a,fn){let i=0;await Promise.all(Array.from({length:6},async()=>{while(i<a.length)await fn(a[i++])}))}
-function chart(c,pts){
- const from=Math.max(0,pts[0].i-5),v=c.slice(from),mx=Math.max(...v.map(x=>x[2])),mn=Math.min(...v.map(x=>x[3]));
- const X=i=>((i-from)/v.length*300).toFixed(1),Y=p=>(105-(p-mn)/(mx-mn||1)*100).toFixed(1);
- return`<svg viewBox="0 0 300 110" preserveAspectRatio="none">${v.map((x,j)=>`<path d="M${X(from+j)} ${Y(x[2])}V${Y(x[3])}" stroke="${x[4]>=x[1]?'#4cc38a':'#e5606b'}" stroke-width="2"/>`).join('')}<polyline fill="none" stroke="#f2b33d" stroke-width="1.5" points="${pts.map(q=>X(q.i)+','+Y(q.p)).join(' ')}"/><path d="M0 ${Y(pts[3].p)}H300" stroke="#8b9ab0" stroke-dasharray="4"/></svg>`;
+function chart(o){
+ const v=o.c,all=v.flatMap(x=>[x[2],x[3]]).concat(o.L1,o.H2),mx=Math.max(...all),mn=Math.min(...all),w=280/v.length;
+ const X=i=>(4+i*w+w/2).toFixed(1),Y=p=>(18+(mx-p)/(mx-mn||1)*160).toFixed(1);
+ const at=t=>Math.max(0,v.findIndex(x=>x[0]===t));
+ const top=o.H2-o.depth/100*(o.H2-o.L1),P=v[v.length-1][4];
+ const mark=(t,p,n,dy)=>`<circle cx="${X(at(t))}" cy="${Y(p)}" r="3" fill="#f2b33d"/><text x="${Math.min(260,Math.max(16,X(at(t))))}" y="${+Y(p)+dy}" fill="#f2b33d" font-size="11" text-anchor="middle">${n}</text>`;
+ return`<svg viewBox="0 0 340 200"><rect x="${X(at(o.t2))}" y="${Y(top)}" width="${284-X(at(o.t2))}" height="${Math.max(3,Y(o.L1)-Y(top))}" fill="#4a90e2" opacity=".28"/>${v.map((x,i)=>`<path d="M${X(i)} ${Y(x[2])}V${Y(x[3])}" stroke="${x[4]>=x[1]?'#4cc38a':'#e5606b'}"/><path d="M${X(i)} ${Y(x[1])}V${+Y(x[4])+.5}" stroke="${x[4]>=x[1]?'#4cc38a':'#e5606b'}" stroke-width="${Math.max(1,w*.7)}"/>`).join('')}
+ <path d="M4 ${Y(P)}H286" stroke="#e8edf4" stroke-dasharray="3" opacity=".5"/>${mark(o.tH1,o.H1,'HH1',-7)}${mark(o.t1,o.L1,'HL1',15)}${mark(o.t2,o.H2,'HH2',-7)}
+ <text x="290" y="${+Y(P)+4}" fill="#e8edf4" font-size="10">${+P.toPrecision(5)}</text><text x="290" y="${Math.max(10,Y(top)-5)}" fill="#8fc0ff" font-size="10">зона HL2</text>${o.st==='EARLY HL'?'<text x="4" y="12" fill="#f2b33d" font-size="12" font-weight="700">EARLY HL</text>':''}</svg>`;
 }
-const pc=x=>(x*100).toFixed(2)+'%';
+const pc=x=>(x*100).toFixed(2)+'%',COL={'EARLY HL':'var(--acc)','HL2 CONFIRMED':'var(--up)',INVALID:'var(--dn)'},ORD={'EARLY HL':0,'HL2 CONFIRMED':1,INVALID:2};
 function render(){
- $('tabs').innerHTML=TF.map(t=>`<button class="${t===tab?'on':''}" data-t="${t}">${t} MIN · ${res[t].length}</button>`).join('');
- const a=[...res[tab]].sort((x,y)=>y.pause-x.pause||Math.abs(x.dist)-Math.abs(y.dist));
- $('out').innerHTML=a.map(o=>`<div class="c"><div class="h"><b>${o.base}/USDT</b><span>${o.P}</span></div>
- <div style="color:${o.dist<0?'var(--dn)':'var(--up)'}">${o.dist<0?'Ниже уровня':o.dist*100<=cfg().dist/3?'У уровня':'Приближается'}· ${o.from}${o.pre?' · предварительно (незакрытая свеча)':''}</div>
- ${o.pause?'<div style="color:var(--acc);font-weight:700">● СИГНАЛ: коррекция 2 притормозила</div>':''}
- <div class="g"><span>До минимума К1: ${pc(o.dist)}</span><span>Коррекция 2: ${pc(o.c2)}</span><span>Волна 2: ${pc(o.w2)}</span><span>${tab} мин, найден ${o.at}</span></div>
- ${o.svg}<a target="_blank" href="https://www.bybit.com/ru-RU/trade/spot/${encodeURIComponent(o.base)}/USDT">Открыть график на Bybit</a></div>`).join('')||'<p class="m">Пока нет совпадений на этом таймфрейме.</p>';
+ $('tabs').innerHTML=TF.map(t=>`<button class="${t===tab?'on':''}" data-t="${t}">${t} MIN · ${Object.keys(H[t]).length}</button>`).join('');
+ const a=Object.values(H[tab]).sort((x,y)=>ORD[x.st]-ORD[y.st]||(x.st==='EARLY HL'?Math.abs(x.dist)-Math.abs(y.dist):y.seen-x.seen));
+ $('out').innerHTML=a.map(o=>`<div class="c"><div class="h"><b>${o.base}/USDT · ${tab}m</b><span>${o.P}</span></div>
+ <b style="color:${COL[o.st]}">${o.st}</b> <small>${o.from}${o.pre&&o.st==='EARLY HL'?' · незакрытая свеча':''}</small>
+ ${chart(o)}<div class="g"><span>До HL1: ${pc(o.P/o.L1-1)}</span><span>Коррекция 2: ${pc(1-o.P/o.H2)}</span><span>Волна 2: ${pc(o.w2)}</span><span>Найден ${new Date(o.seen).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</span></div>
+ <a target="_blank" href="https://www.bybit.com/ru-RU/trade/spot/${encodeURIComponent(o.base)}/USDT">Открыть на Bybit</a></div>`).join('')||'<p class="m">Пока нет совпадений на этом таймфрейме.</p>';
 }
-$('tabs').onclick=e=>{if(e.target.dataset.t){tab=e.target.dataset.t;render()}};
-const seen=new Map(),rang=new Set();let au=null;
 function beep(){if(!au)return;const o=au.createOscillator();o.frequency.value=880;o.connect(au.destination);o.start();o.stop(au.currentTime+.25)}
+function put(tf,x,c,m){
+ const h=H[tf];
+ if(m){const key=x.symbol+'_'+m.t1,old=h[key],[, ,e1]=[0,0,m.pts[2]];
+  if(!old)beep();
+  h[key]={sym:x.symbol,base:x.baseCoin,t1:m.t1,t2:m.t2,tH1:c[e1.i][0],H1:e1.p,L1:m.L1,H2:m.H2,th:m.th,w2:m.w2,from:m.from,depth:cfg().depth,seen:old?old.seen:Date.now(),c0:c[m.pts[0].i][0],pre:c[c.length-1][0]+tf*60000>Date.now()}}
+ for(const o of Object.values(h)){if(o.sym!==x.symbol||c[0][0]>o.t2)continue;
+  o.st=track(o,c);o.P=c[c.length-1][4];o.dist=o.P/o.L1-1;
+  o.c=c.filter(k=>k[0]>=o.c0).slice(-80)}
+}
 async function scan(sig){
- const s=cfg(),list=await universe(sig);
- for(const tf of TF){let done=0,err=0;const found=[];
-  await pool(list,async x=>{
-   try{const c=await klines(x.symbol,tf,s.bars,sig),m=detect(c,s);
-    if(m){const live=c[c.length-1][0]+tf*60000>Date.now(),cl=live?detect(c.slice(0,-1),s):m,key=x.symbol+tf+m.t2;
-     if(!seen.has(key))seen.set(key,new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}));
-     if(m.pause&&!rang.has(key)){rang.add(key);beep()}
-     found.push({...m,base:x.baseCoin,pre:!cl||cl.t2!==m.t2,at:seen.get(key),svg:chart(c,m.pts)})}
-   }catch(e){if(sig.aborted)throw e;err++}
-   $('bar').value=++done/list.length;$('st').textContent=`${tf} мин: ${done}/${list.length}${err?', ошибок '+err:''}`;
-  });
-  res[tf]=found;render();
- }
+ const tf=tab,s=cfg(),list=await universe(sig);let done=0,err=0;
+ await pool(list,async x=>{
+  try{const c=await klines(x.symbol,tf,s.bars,sig);if(!sig.aborted)put(tf,x,c,detect(c,s))}
+  catch(e){if(sig.aborted)throw e;err++}
+  $('bar').value=++done/list.length;$('st').textContent=`${tf} мин: ${done}/${list.length} пар${err?', ошибок '+err:''}`;
+  if(done%50===0)render();
+ });
+ save();render();
 }
 async function backtest(sig){
  const s=cfg(),list=(await universe(sig)).slice(0,40),all=[];let done=0;
@@ -124,25 +152,29 @@ async function backtest(sig){
   const c=(await klines(x.symbol,tab,1000,sig)).slice(0,-1),used=new Set();
   for(let i=s.bars;i<c.length-1;i++){
    const w=c.slice(i-s.bars,i+1),m=detect(w,s);if(!m||used.has(m.t2))continue;used.add(m.t2);
-   const stop=m.L1*(1-s.dist/100);if(m.P<=stop)continue;
+   const stop=m.L1;if(m.P<=stop)continue;
    let r=0,j=i+1;for(;j<c.length&&j<=i+100;j++){if(c[j][3]<=stop){r=-1;break}if(c[j][2]>m.H2){r=1;break}}
    all.push({r,rnd:(m.P-stop)/(m.H2-stop),name:x.baseCoin,c:c.slice(i-s.bars,j+1),pts:m.pts});
   }
   $('bar').value=++done/list.length;$('st').textContent=`История ${tab} мин: ${done}/${list.length}, сигналов ${all.length}`;await sleep(0);
  }
  const ok=all.filter(a=>a.r===1),no=all.filter(a=>a.r===-1),n=ok.length+no.length;
- $('out').innerHTML=`<div class="c"><b>Проверка на истории, ${tab} мин</b><p>Сигналов: ${all.length}. Обновили максимум волны 2: ${ok.length}. Сначала пробили уровень с запасом: ${no.length}. Без исхода: ${all.length-n}.</p>
+ $('out').innerHTML=`<div class="c"><b>Проверка на истории, ${tab} мин</b><p>Сигналов: ${all.length}. Обновили максимум волны 2: ${ok.length}. Сначала пробили HL1: ${no.length}. Без исхода: ${all.length-n}.</p>
  ${n?`<p>Доля успехов: <b>${pc(ok.length/n)}</b>. Случайное блуждание при тех же расстояниях дало бы около ${pc(all.filter(a=>a.r).reduce((q,a)=>q+a.rnd,0)/n)}. Преимущество есть, только если первое заметно выше второго. Комиссии не учтены.</p>`:''}</div>`+
- [...ok.slice(-3),...no.slice(-3)].map(a=>`<div class="c"><b>${a.name}</b> — ${a.r>0?'сработал':'ложный'}${chart(a.c,a.pts)}</div>`).join('');
+ [...ok.slice(-3),...no.slice(-3)].map(a=>`<div class="c"><b>${a.name}</b> — ${a.r>0?'сработал':'ложный'}${btChart(a)}</div>`).join('');
 }
+function btChart(a){const c=a.c,p=a.pts;return chart({c:c.slice(p[0].i),tH1:c[p[2].i][0],H1:p[2].p,t1:c[p[3].i][0],L1:p[3].p,t2:c[p[4].i][0],H2:p[4].p,depth:cfg().depth,st:''})}
 async function run(job,loop){
  if(ctl)ctl.abort();const me=ctl=new AbortController;
- try{do{await job(me.signal);if(!loop)break;$('st').textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU')+', повтор через 30 с';
-   for(let i=0;i<30&&!me.signal.aborted;i++)await sleep(1000)}while(!me.signal.aborted)}
+ try{do{await job(me.signal);if(!loop||!$('auto').checked)break;const n=+$('int').value;$('st').textContent+=` · повтор через ${n} с`;
+   for(let i=0;i<n&&!me.signal.aborted;i++)await sleep(1000)}while(!me.signal.aborted&&$('auto').checked)}
  catch(e){if(!me.signal.aborted){me.abort();$('st').textContent='Ошибка: '+e.message+'. Проверь интернет или VPN.'}}
 }
-$('go').onclick=()=>{au=au||new(window.AudioContext||window.webkitAudioContext)();au.resume();run(scan,true)};
-$('bt').onclick=()=>run(backtest);
-$('stop').onclick=()=>{if(ctl)ctl.abort();$('st').textContent='Остановлено'};
+let scanning=false;
+$('tabs').onclick=e=>{const t=e.target.dataset.t;if(!t||t===tab)return;tab=t;if(ctl)ctl.abort();$('bar').value=0;render();if(scanning)run(scan,true);else $('st').textContent='Нажми START SCAN'};
+$('go').onclick=()=>{try{au=au||new(window.AudioContext||window.webkitAudioContext)();au.resume()}catch(e){}scanning=true;run(scan,true)};
+$('bt').onclick=()=>{scanning=false;run(backtest)};
+$('stop').onclick=()=>{scanning=false;if(ctl)ctl.abort();save();render();$('st').textContent='Остановлено'};
+$('clr').onclick=()=>{H[tab]={};save();render()};
 render();
 </script></body></html>
