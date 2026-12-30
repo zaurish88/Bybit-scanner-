@@ -11,7 +11,7 @@ progress{width:100%;height:5px;accent-color:var(--acc)}small,.m{color:var(--mut)
 .c{background:var(--card);border-radius:12px;padding:12px;margin:8px 0}.h{display:flex;justify-content:space-between}.g{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;font-size:13px;margin:6px 0}
 a{color:var(--acc)}svg{width:100%;height:auto;display:block;margin:6px 0}
 </style></head><body>
-<h1>Bybit Wave Scanner <small>v5</small></h1>
+<h1>Bybit Wave Scanner <small>v6</small></h1>
 <div class="row" id="tabs"></div>
 <div class="row"><button id="go">START SCAN</button><button id="stop">STOP</button></div>
 <progress id="bar" value="0" max="1"></progress><div class="m" id="st">Нажми START SCAN</div>
@@ -120,7 +120,7 @@ async function universe(sig){
  let all=[],cur='';
  do{const r=await api('/v5/market/instruments-info?category=spot'+(cur?'&cursor='+encodeURIComponent(cur):''),sig);all=all.concat(r.list);cur=r.nextPageCursor}while(cur);
  const tk=await api('/v5/market/tickers?category=spot',sig),turn=new Map(tk.list.map(x=>[x.symbol,+x.turnover24h]));
- return all.filter(x=>x.quoteCoin==='USDT'&&x.status==='Trading').sort((a,b)=>(turn.get(b.symbol)||0)-(turn.get(a.symbol)||0));
+ return all.filter(x=>x.quoteCoin==='USDT'&&x.status==='Trading').sort((a,b)=>(turn.get(b.symbol)||0)-(turn.get(a.symbol)||0)).map(x=>({...x,turn:turn.get(x.symbol)}));
 }
 async function pool(a,fn){let i=0;await Promise.all(Array.from({length:6},async()=>{while(i<a.length)await fn(a[i++])}))}
 function chart(o){
@@ -136,10 +136,12 @@ function render(){
  const lv=o=>{const top=o.H2-o.depth/100*(o.H2-o.L1);return{top,mid:(top+o.L1)/2}};
  const a=Object.values(H[tab]).sort((x,y)=>ORD[x.st]-ORD[y.st]||y.seen-x.seen);
  const ago=t=>{const n=Math.round((Date.now()-t)/6e4);return n<1?'только что':n<60?n+' мин назад':Math.floor(n/60)+' ч назад'};
+ const vol=v=>v==null?'—':(v>=1e9?(v/1e9).toFixed(2)+'B':v>=1e6?(v/1e6).toFixed(2)+'M':v>=1e3?(v/1e3).toFixed(1)+'K':Math.round(v))+' USDT';
  const f=v=>+v.toPrecision(5),dt=t=>new Date(t).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
  $('out').innerHTML=a.map(o=>{const l=lv(o),d=o.P>l.top?o.P/l.top-1:o.P<o.L1?o.P/o.L1-1:0;return`<div class="c"><div class="h"><b>${o.base}/USDT · ${NM(tab)}</b><span>${f(o.P)}</span></div>
  <b style="color:${COL[o.st]}">${o.st}${o.st==='EARLY HL'?' — SIGNAL':''}</b> <small>${o.from}${o.pre&&o.st==='EARLY HL'?' · незакрытая свеча':''}</small>
  <div>🕒 Сигнал: <b>${dt(o.seen)}</b> <small>${ago(o.seen)}</small></div>
+ <div>💰 Оборот 24ч: <b>${vol(o.vol)}</b></div>
  ${chart(o)}<details><summary class="m">Цифры</summary><div class="g"><span>HH1: ${f(o.H1)}</span><span>HL1: ${f(o.L1)}</span><span>HH2: ${f(o.H2)}</span><span>Цена: ${f(o.P)}</span><span>Зона верх: ${f(l.top)}</span><span>Зона низ: ${f(o.L1)}</span><span>Расчётный HL2: ${f(l.mid)}</span><span>До зоны: ${pc(d)}</span><span>Глубина: ${pc((o.H2-o.P)/(o.H2-o.L1))}</span><span>Волна 2: ${pc(o.w2)}</span><span>Найден: ${dt(o.seen)}</span><span>Обновлён: ${dt(o.upd||o.seen)}</span></div></details>
  <a target="_blank" href="https://www.bybit.com/ru-RU/trade/spot/${encodeURIComponent(o.base)}/USDT">ОТКРЫТЬ В BYBIT SPOT</a></div>`}).join('')||'<p class="m">Пока нет совпадений на этом таймфрейме.</p>';
 }
@@ -150,7 +152,7 @@ function put(tf,x,c,m){
   if(!old)beep();
   h[key]={sc:old&&old.sc||c[c.length-1][0],sp:old&&old.sp||m.P,upd:Date.now(),sym:x.symbol,base:x.baseCoin,t1:m.t1,t2:m.t2,tH1:c[e1.i][0],H1:e1.p,L1:m.L1,H2:m.H2,th:m.th,w2:m.w2,from:m.from,depth:cfg().depth,seen:old?old.seen:Date.now(),c0:c[Math.max(0,m.pts[1].i-15)][0],pre:c[c.length-1][0]+tf*60000>Date.now()}}
  for(const o of Object.values(h)){if(o.sym!==x.symbol||c[0][0]>o.t2)continue;
-  o.upd=Date.now();o.st=track(o,c);o.P=c[c.length-1][4];o.dist=o.P/o.L1-1;
+  o.vol=x.turn;o.upd=Date.now();o.st=track(o,c);o.P=c[c.length-1][4];o.dist=o.P/o.L1-1;
   o.c=c.filter(k=>k[0]>=o.c0).slice(-90)}
 }
 async function scan(sig){
