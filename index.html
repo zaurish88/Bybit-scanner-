@@ -11,7 +11,7 @@ progress{width:100%;height:5px;accent-color:var(--acc)}small,.m{color:var(--mut)
 .c{background:var(--card);border-radius:12px;padding:12px;margin:8px 0}.h{display:flex;justify-content:space-between}.g{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;font-size:13px;margin:6px 0}
 a{color:var(--acc)}svg{width:100%;height:auto;display:block;margin:6px 0}
 </style></head><body>
-<h1>Bybit Wave Scanner</h1>
+<h1>Bybit Wave Scanner <small>v5</small></h1>
 <div class="row" id="tabs"></div>
 <div class="row"><button id="go">START SCAN</button><button id="stop">STOP</button></div>
 <progress id="bar" value="0" max="1"></progress><div class="m" id="st">Нажми START SCAN</div>
@@ -44,7 +44,7 @@ function detectAt(c,s,fr){
  }
  if(d>0)p.push(hi(H));
  // мелкий отскок внутри второй коррекции не считаем новой волной
- let n;while((n=p.length)>=4&&p[n-1].t>0&&p[n-1].p<p[n-3].p&&p[n-2].p>p[n-4].p)p.length=n-2;
+ let n;while((n=p.length)>=4&&p[n-1].t>0&&p[n-1].p<p[n-3].p&&p[n-2].p>p[n-4].p&&p[n-1].p-p[n-2].p<.35*(p[n-3].p-p[n-4].p))p.length=n-2;
  if(p.length&&p[p.length-1].t<0)p.pop();
  if(p.length<4)return null;
  const [a,b,e,f]=p.slice(-4);
@@ -56,12 +56,17 @@ function detectAt(c,s,fr){
   flat=q.length>=10&&Math.max(...q.map(x=>x[2]))-Math.min(...q.map(x=>x[3]))<=.6*(b.p-a.p),
   corr=K>=imp&&top-a.p>b.p-e.p&&!c.slice(k,a.i).some(x=>x[3]<a.p);
  const c1=(b.p-e.p)/(b.p-a.p);
- if(c1<.3||c1>.85||f.p-e.p<.8*(b.p-a.p)||ret>.9||b.i-a.i<3||e.i-b.i<3||c.length-1-f.i<4)return null;
- if(!(flat||corr)||w1<imp||w2<imp||e.p<=a.p||f.p<=b.p)return null;
+ if(c1<.3||c1>.85||f.p-e.p<.35*(b.p-a.p)||ret>.9||b.i-a.i<3||e.i-b.i<3||c.length-1-f.i<4)return null;
+ if(!(flat||corr)||w1<imp||w2<imp||e.p<=a.p)return null;
+ // только начало тренда: L0 это локальное дно, до него цена не была заметно ниже
+ if(a.i<15||c.slice(Math.max(0,a.i-100),a.i).some(x=>x[3]<a.p-.25*(b.p-a.p)))return null;
+ // неликвид (много пустых свечей) не берём
+ if(c.filter(x=>x[2]===x[3]).length>.2*c.length)return null;
  if(f.i>=c.length-1||ret<s.depth/100)return null;
  for(let i=f.i+1;i<c.length;i++)if(c[i][3]<e.p)return null;
  let m=f.i+1;for(let i=m;i<c.length;i++)if(c[i][3]<=c[m][3])m=i;
  const z=c[c.length-1],y=c[c.length-2];
+ if(z[4]-c[m][3]>.35*(f.p-c[m][3]))return null;
  if(!(c.length-1-m>=2||(z[4]>z[1]&&z[4]>y[4])))return null;
  return{th:base,t1:c[e.i][0],from:flat?'из стагнации':'после коррекции',P,dist,w2,c2:1-P/f.p,L1:e.p,H2:f.p,L0:a.p,t2:c[f.i][0],pts:[flat?a:{i:k,p:top},a,b,e,f,{i:c.length-1,p:P}]};
 }
@@ -122,7 +127,8 @@ function chart(o){
  const v=o.c,mx=Math.max(...v.map(x=>x[2])),mn=Math.min(...v.map(x=>x[3])),w=292/v.length;
  const X=i=>(4+i*w+w/2).toFixed(1),Y=p=>(8+(mx-p)/(mx-mn||1)*184).toFixed(1),P=v[v.length-1][4];
  const hm=t=>new Date(t).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
- return`<svg viewBox="0 0 340 216">${v.map((x,i)=>{const col=x[4]>=x[1]?'#4cc38a':'#e5606b';return`<path d="M${X(i)} ${Y(x[2])}V${Y(x[3])}" stroke="${col}"/><path d="M${X(i)} ${Y(x[1])}V${+Y(x[4])+.6}" stroke="${col}" stroke-width="${Math.max(1,w*.7)}"/>`}).join('')}<path d="M4 ${Y(P)}H298" stroke="#8b9ab0" stroke-dasharray="3" opacity=".6"/><text x="301" y="${+Y(P)+3}" fill="#e8edf4" font-size="9">${+P.toPrecision(5)}</text><text x="4" y="212" fill="#8b9ab0" font-size="9">${hm(v[0][0])}</text><text x="298" y="212" fill="#8b9ab0" font-size="9" text-anchor="end">${hm(v[v.length-1][0])}</text></svg>`;
+ const si=o.sc?v.reduce((a,x,i)=>x[0]<=o.sc?i:a,-1):-1,dot=si<0?'':`<path d="M${X(si)} 8V200" stroke="#f2b33d" opacity=".45"/><circle cx="${X(si)}" cy="${Y(o.sp)}" r="4.5" fill="#f2b33d"/>`;
+ return`<svg viewBox="0 0 340 216">${dot}${v.map((x,i)=>{const col=x[4]>=x[1]?'#4cc38a':'#e5606b';return`<path d="M${X(i)} ${Y(x[2])}V${Y(x[3])}" stroke="${col}"/><path d="M${X(i)} ${Y(x[1])}V${+Y(x[4])+.6}" stroke="${col}" stroke-width="${Math.max(1,w*.7)}"/>`}).join('')}<path d="M4 ${Y(P)}H298" stroke="#8b9ab0" stroke-dasharray="3" opacity=".6"/><text x="301" y="${+Y(P)+3}" fill="#e8edf4" font-size="9">${+P.toPrecision(5)}</text><text x="4" y="212" fill="#8b9ab0" font-size="9">${hm(v[0][0])}</text><text x="298" y="212" fill="#8b9ab0" font-size="9" text-anchor="end">${hm(v[v.length-1][0])}</text></svg>`;
 }
 const pc=x=>(x*100).toFixed(2)+'%',COL={'EARLY HL':'var(--acc)','HL2 CONFIRMED':'var(--up)',INVALID:'var(--dn)'},ORD={'EARLY HL':0,'HL2 CONFIRMED':1,INVALID:2};
 function render(){
@@ -142,7 +148,7 @@ function put(tf,x,c,m){
  const h=H[tf];
  if(m){const key=x.symbol+'_'+m.t1,old=h[key],[, ,e1]=[0,0,m.pts[2]];
   if(!old)beep();
-  h[key]={upd:Date.now(),sym:x.symbol,base:x.baseCoin,t1:m.t1,t2:m.t2,tH1:c[e1.i][0],H1:e1.p,L1:m.L1,H2:m.H2,th:m.th,w2:m.w2,from:m.from,depth:cfg().depth,seen:old?old.seen:Date.now(),c0:c[Math.max(0,m.pts[1].i-15)][0],pre:c[c.length-1][0]+tf*60000>Date.now()}}
+  h[key]={sc:old&&old.sc||c[c.length-1][0],sp:old&&old.sp||m.P,upd:Date.now(),sym:x.symbol,base:x.baseCoin,t1:m.t1,t2:m.t2,tH1:c[e1.i][0],H1:e1.p,L1:m.L1,H2:m.H2,th:m.th,w2:m.w2,from:m.from,depth:cfg().depth,seen:old?old.seen:Date.now(),c0:c[Math.max(0,m.pts[1].i-15)][0],pre:c[c.length-1][0]+tf*60000>Date.now()}}
  for(const o of Object.values(h)){if(o.sym!==x.symbol||c[0][0]>o.t2)continue;
   o.upd=Date.now();o.st=track(o,c);o.P=c[c.length-1][4];o.dist=o.P/o.L1-1;
   o.c=c.filter(k=>k[0]>=o.c0).slice(-90)}
