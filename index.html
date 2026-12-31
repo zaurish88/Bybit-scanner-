@@ -7,11 +7,13 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,sans-serif;padding:calc(env(safe-area-inset-top) + 14px) 14px calc(env(safe-area-inset-bottom) + 30px);max-width:640px;margin:auto}
 h1{font-size:19px;margin:0 0 12px}button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px}
 .row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1}.on{border-color:var(--acc);color:var(--acc)}#go{background:var(--acc);color:#14100a;font-weight:700}
+#exs{gap:5px}#exs button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0;font-size:11px;min-width:0}#exs img{width:24px;height:24px;border-radius:6px}
 progress{width:100%;height:5px;accent-color:var(--acc)}small,.m{color:var(--mut)}label{display:flex;justify-content:space-between;align-items:center;margin:6px 0}input[type=number]{width:96px}
 .c{background:var(--card);border-radius:12px;padding:12px;margin:8px 0}.h{display:flex;justify-content:space-between}.g{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;font-size:13px;margin:6px 0}
 a{color:var(--acc)}svg{width:100%;height:auto;display:block;margin:6px 0}
 </style></head><body>
-<h1>Bybit Wave Scanner <small>v6</small></h1>
+<h1>Wave Scanner <small>v7</small></h1>
+<div class="row" id="exs"></div>
 <div class="row" id="tabs"></div>
 <div class="row"><button id="go">START SCAN</button><button id="stop">STOP</button></div>
 <progress id="bar" value="0" max="1"></progress><div class="m" id="st">Нажми START SCAN</div>
@@ -84,43 +86,79 @@ function track(o,c){
 const $=id=>document.getElementById(id),TF=['1','5','15','60'],NM=t=>t==='60'?'1H':t+'m';
 let tab='1',ctl=null,base='https://api.bybit.com',next=0,au=null,H={1:{},5:{},15:{},60:{}};
 const cache=new Map(),IDS=['k','imp','depth','bars','int','auto'];
-try{Object.assign(H,JSON.parse(localStorage.getItem('ws_hist2'))||{});const v=JSON.parse(localStorage.getItem('ws_set2'))||{};for(const i in v)$(i)[i==='auto'?'checked':'value']=v[i]}catch(e){}
+try{ex=localStorage.getItem('ws_ex')||'bybit';const v=JSON.parse(localStorage.getItem('ws_set2'))||{};for(const i in v)$(i)[i==='auto'?'checked':'value']=v[i]}catch(e){}
 if(!$('depth').value)$('depth').value='50';
+function hkey(){return ex==='bybit'?'ws_hist2':'ws_hist2_'+ex}
+function load(){if(!EX[ex])ex='bybit';H={1:{},5:{},15:{},60:{}};try{Object.assign(H,JSON.parse(localStorage.getItem(hkey()))||{})}catch(e){}}
 function save(){
  for(const t of TF){const a=Object.entries(H[t]).sort((x,y)=>y[1].seen-x[1].seen);H[t]=Object.fromEntries(a.slice(0,200))}
- try{localStorage.setItem('ws_hist2',JSON.stringify(H))}catch(e){$('st').textContent='Память браузера заполнена: очисти историю'}
+ try{localStorage.setItem(hkey(),JSON.stringify(H))}catch(e){$('st').textContent='Память браузера заполнена: очисти историю'}
 }
 IDS.forEach(i=>$(i).onchange=()=>{try{localStorage.setItem('ws_set2',JSON.stringify(Object.fromEntries(IDS.map(j=>[j,$(j)[j==='auto'?'checked':'value']]))))}catch(e){}});
 const cfg=()=>({k:+$('k').value,imp:+$('imp').value,depth:+$('depth').value,bars:Math.min(900,Math.max(60,+$('bars').value))});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function api(path,sig){
+const usd=(symbol,baseCoin,turn)=>({symbol,baseCoin,turn:turn==null?undefined:+turn});
+const EX={
+ bybit:{name:'Bybit',dom:'bybit.com',hosts:['https://api.bybit.com','https://api.bytick.com'],gap:30,max:1000,
+  ok:j=>j.retCode===0?j.result:null,
+  async list(g){let all=[],cur='';do{const r=await g('/v5/market/instruments-info?category=spot'+(cur?'&cursor='+encodeURIComponent(cur):''));all=all.concat(r.list);cur=r.nextPageCursor}while(cur);
+   const t=new Map((await g('/v5/market/tickers?category=spot')).list.map(x=>[x.symbol,x.turnover24h]));
+   return all.filter(x=>x.quoteCoin==='USDT'&&x.status==='Trading').map(x=>usd(x.symbol,x.baseCoin,t.get(x.symbol)))},
+  async k(g,y,tf,n){return(await g(`/v5/market/kline?category=spot&symbol=${y}&interval=${tf}&limit=${n}`)).list},
+  link:b=>`https://www.bybit.com/ru-RU/trade/spot/${b}/USDT`},
+ binance:{name:'Binance',dom:'binance.com',hosts:['https://data-api.binance.vision','https://api.binance.com'],gap:40,max:1000,
+  ok:j=>j.code?null:j,
+  async list(g){const i=await g('/api/v3/exchangeInfo?permissions=SPOT'),t=new Map((await g('/api/v3/ticker/24hr')).map(x=>[x.symbol,x.quoteVolume]));
+   return i.symbols.filter(x=>x.quoteAsset==='USDT'&&x.status==='TRADING').map(x=>usd(x.symbol,x.baseAsset,t.get(x.symbol)))},
+  k:(g,y,tf,n)=>g(`/api/v3/klines?symbol=${y}&interval=${tf==='60'?'1h':tf+'m'}&limit=${n}`),
+  link:b=>`https://www.binance.com/ru/trade/${b}_USDT`},
+ okx:{name:'OKX',dom:'okx.com',hosts:['https://www.okx.com'],gap:60,max:300,
+  ok:j=>j.code==='0'?j.data:null,
+  async list(g){const i=await g('/api/v5/public/instruments?instType=SPOT'),t=new Map((await g('/api/v5/market/tickers?instType=SPOT')).map(x=>[x.instId,x.volCcy24h]));
+   return i.filter(x=>x.quoteCcy==='USDT'&&x.state==='live').map(x=>usd(x.instId,x.baseCcy,t.get(x.instId)))},
+  k:(g,y,tf,n)=>g(`/api/v5/market/candles?instId=${y}&bar=${tf==='60'?'1H':tf+'m'}&limit=${n}`),
+  link:b=>`https://www.okx.com/trade-spot/${b.toLowerCase()}-usdt`},
+ kucoin:{name:'KuCoin',dom:'kucoin.com',hosts:['https://api.kucoin.com'],gap:110,max:1500,
+  ok:j=>j.code==='200000'?j.data:null,
+  async list(g){const i=await g('/api/v2/symbols'),t=new Map((await g('/api/v1/market/allTickers')).ticker.map(x=>[x.symbol,x.volValue]));
+   return i.filter(x=>x.quoteCurrency==='USDT'&&x.enableTrading).map(x=>usd(x.symbol,x.baseCurrency,t.get(x.symbol)))},
+  async k(g,y,tf,n){const now=Math.floor(Date.now()/1000);
+   // у KuCoin порядок: время, открытие, закрытие, максимум, минимум
+   return(await g(`/api/v1/market/candles?symbol=${y}&type=${tf==='60'?'1hour':tf+'min'}&startAt=${now-n*tf*60}&endAt=${now}`)).map(x=>[x[0]*1000,x[1],x[3],x[4],x[2]])},
+  link:b=>`https://www.kucoin.com/trade/${b}-USDT`},
+ bingx:{name:'BingX',dom:'bingx.com',hosts:['https://open-api.bingx.com'],gap:110,max:1000,
+  ok:j=>j.code===0?j.data:null,
+  async list(g){const i=await g('/openApi/spot/v1/common/symbols'),t=new Map((await g('/openApi/spot/v1/ticker/24hr?timestamp='+Date.now())).map(x=>[x.symbol,x.quoteVolume]));
+   return i.symbols.filter(x=>x.symbol.endsWith('-USDT')&&x.status===1).map(x=>usd(x.symbol,x.symbol.slice(0,-5),t.get(x.symbol)))},
+  k:(g,y,tf,n)=>g(`/openApi/spot/v2/market/kline?symbol=${y}&interval=${tf==='60'?'1h':tf+'m'}&limit=${n}`),
+  link:b=>`https://bingx.com/ru-ru/spot/${b}USDT/`}
+};
+let ex='bybit',host=0;
+async function api(E,path,sig){
  for(let t=0;;t++){
-  const w=Math.max(0,next-Date.now());next=Date.now()+w+30;await sleep(w);
+  const w=Math.max(0,next-Date.now());next=Date.now()+w+E.gap;await sleep(w);
   if(sig.aborted)throw new DOMException('','AbortError');
-  const tm=new AbortController,id=setTimeout(()=>tm.abort(),10000),ab=()=>tm.abort();sig.addEventListener('abort',ab);
-  try{const r=await fetch(base+path,{signal:tm.signal});
+  const tm=new AbortController,id=setTimeout(()=>tm.abort(),15000),ab=()=>tm.abort();sig.addEventListener('abort',ab);
+  try{const r=await fetch(E.hosts[host%E.hosts.length]+path,{signal:tm.signal});
    if(r.status===429){next=Date.now()+5000;throw Error('429: слишком много запросов')}
-   if(r.status===403){next=Date.now()+600000;throw Error('403: лимит или блокировка IP, подожди 10 минут')}
-   const j=await r.json();if(j.retCode!==0)throw Error(j.retMsg);return j.result;
+   if(r.status===403||r.status===418){next=Date.now()+600000;throw Error('403: лимит или блокировка IP, подожди 10 минут')}
+   const d=E.ok(await r.json());if(d==null)throw Error('биржа вернула ошибку');return d;
   }catch(e){if(sig.aborted||t>=3||String(e.message).startsWith('403'))throw e;
-   if(t===1)base=base.includes('bytick')?'https://api.bybit.com':'https://api.bytick.com';
-   await sleep(700*(t+1));
+   if(t===1)host++;await sleep(700*(t+1));
   }finally{clearTimeout(id);sig.removeEventListener('abort',ab)}
  }
 }
 async function klines(sym,tf,n,sig){
- const key=sym+tf,old=cache.get(key);
- const get=async l=>((await api(`/v5/market/kline?category=spot&symbol=${sym}&interval=${tf}&limit=${l}`,sig)).list||[]).map(x=>x.slice(0,5).map(Number)).reverse();
+ const E=EX[ex],key=ex+sym+tf,old=cache.get(key),g=p=>api(E,p,sig);
+ const get=async l=>(await E.k(g,sym,tf,l)).map(x=>x.slice(0,5).map(Number)).sort((a,b)=>a[0]-b[0]);
  let d;
  if(old&&old.length>=n){const f=await get(5);
   if(f.length&&f[0][0]<=old[old.length-1][0])d=old.filter(x=>x[0]<f[0][0]).concat(f)}
- d=(d||await get(Math.min(1000,n+1))).slice(-n-1);cache.set(key,d);return d;
+ d=(d||await get(Math.min(E.max,n+1))).slice(-n-1);cache.set(key,d);return d;
 }
 async function universe(sig){
- let all=[],cur='';
- do{const r=await api('/v5/market/instruments-info?category=spot'+(cur?'&cursor='+encodeURIComponent(cur):''),sig);all=all.concat(r.list);cur=r.nextPageCursor}while(cur);
- const tk=await api('/v5/market/tickers?category=spot',sig),turn=new Map(tk.list.map(x=>[x.symbol,+x.turnover24h]));
- return all.filter(x=>x.quoteCoin==='USDT'&&x.status==='Trading').sort((a,b)=>(turn.get(b.symbol)||0)-(turn.get(a.symbol)||0)).map(x=>({...x,turn:turn.get(x.symbol)}));
+ const E=EX[ex];
+ return(await E.list(p=>api(E,p,sig))).sort((a,b)=>(b.turn||0)-(a.turn||0));
 }
 async function pool(a,fn){let i=0;await Promise.all(Array.from({length:6},async()=>{while(i<a.length)await fn(a[i++])}))}
 function chart(o){
@@ -132,6 +170,7 @@ function chart(o){
 }
 const pc=x=>(x*100).toFixed(2)+'%',COL={'EARLY HL':'var(--acc)','HL2 CONFIRMED':'var(--up)',INVALID:'var(--dn)'},ORD={'EARLY HL':0,'HL2 CONFIRMED':1,INVALID:2};
 function render(){
+ $('exs').innerHTML=Object.entries(EX).map(([i,E])=>`<button class="${i===ex?'on':''}" data-e="${i}"><img src="https://www.google.com/s2/favicons?domain=${E.dom}&sz=64" alt="">${E.name}</button>`).join('');
  $('tabs').innerHTML=TF.map(t=>`<button class="${t===tab?'on':''}" data-t="${t}">${NM(t)} · ${Object.keys(H[t]).length}</button>`).join('');
  const lv=o=>{const top=o.H2-o.depth/100*(o.H2-o.L1);return{top,mid:(top+o.L1)/2}};
  const a=Object.values(H[tab]).sort((x,y)=>ORD[x.st]-ORD[y.st]||y.seen-x.seen);
@@ -143,7 +182,7 @@ function render(){
  <div>🕒 Сигнал: <b>${dt(o.seen)}</b> <small>${ago(o.seen)}</small></div>
  <div>💰 Оборот 24ч: <b>${vol(o.vol)}</b></div>
  ${chart(o)}<details><summary class="m">Цифры</summary><div class="g"><span>HH1: ${f(o.H1)}</span><span>HL1: ${f(o.L1)}</span><span>HH2: ${f(o.H2)}</span><span>Цена: ${f(o.P)}</span><span>Зона верх: ${f(l.top)}</span><span>Зона низ: ${f(o.L1)}</span><span>Расчётный HL2: ${f(l.mid)}</span><span>До зоны: ${pc(d)}</span><span>Глубина: ${pc((o.H2-o.P)/(o.H2-o.L1))}</span><span>Волна 2: ${pc(o.w2)}</span><span>Найден: ${dt(o.seen)}</span><span>Обновлён: ${dt(o.upd||o.seen)}</span></div></details>
- <a target="_blank" href="https://www.bybit.com/ru-RU/trade/spot/${encodeURIComponent(o.base)}/USDT">ОТКРЫТЬ В BYBIT SPOT</a></div>`}).join('')||'<p class="m">Пока нет совпадений на этом таймфрейме.</p>';
+ <a target="_blank" href="${EX[ex].link(encodeURIComponent(o.base))}">ОТКРЫТЬ В ${EX[ex].name.toUpperCase()} SPOT</a></div>`}).join('')||'<p class="m">Пока нет совпадений на этом таймфрейме.</p>';
 }
 function beep(){if(!au)return;const o=au.createOscillator();o.frequency.value=880;o.connect(au.destination);o.start();o.stop(au.currentTime+.25)}
 function put(tf,x,c,m){
@@ -160,7 +199,7 @@ async function scan(sig){
  await pool(list,async x=>{
   try{const c=await klines(x.symbol,tf,s.bars,sig);if(!sig.aborted){const n=Object.keys(H[tf]).length;put(tf,x,c,detect(c,s));if(Object.keys(H[tf]).length>n){save();render()}}}
   catch(e){if(sig.aborted)throw e;err++}
-  $('bar').value=++done/list.length;$('st').textContent=`${NM(tf)}: ${done}/${list.length} пар${err?', ошибок '+err:''}`;
+  $('bar').value=++done/list.length;$('st').textContent=`${EX[ex].name} ${NM(tf)}: ${done}/${list.length} пар${err?', ошибок '+err:''}`;
   if(done%25===0)render();
  });
  save();render();
@@ -187,14 +226,15 @@ async function run(job,loop){
  if(ctl)ctl.abort();const me=ctl=new AbortController;busy=true;
  try{do{await job(me.signal);if(!loop||!$('auto').checked)break;const n=+$('int').value;$('st').textContent+=` · повтор через ${n} с`;
    for(let i=0;i<n&&!me.signal.aborted;i++)await sleep(1000)}while(!me.signal.aborted&&$('auto').checked)}
- catch(e){if(!me.signal.aborted){me.abort();$('st').textContent='Ошибка: '+e.message+'. Проверь интернет или VPN.'}}
+ catch(e){if(!me.signal.aborted){me.abort();$('st').textContent='Ошибка: '+e.message+'. Проверь интернет или VPN. Если другие биржи работают, эта не пускает запросы из браузера.'}}
  finally{if(ctl===me)busy=false}
 }
 let scanning=false,busy=false;
+$('exs').onclick=e=>{const b=e.target.closest('[data-e]');if(!b||b.dataset.e===ex)return;if(ctl)ctl.abort();save();ex=b.dataset.e;try{localStorage.setItem('ws_ex',ex)}catch(e){}next=0;host=0;cache.clear();load();$('bar').value=0;render();if(scanning&&$('auto').checked)run(scan,true);else $('st').textContent=EX[ex].name+': нажми START SCAN'};
 $('tabs').onclick=e=>{const t=e.target.dataset.t;if(!t||t===tab)return;tab=t;if(ctl)ctl.abort();$('bar').value=0;render();if(scanning&&$('auto').checked)run(scan,true);else $('st').textContent='Нажми START SCAN'};
 $('go').onclick=()=>{try{au=au||new(window.AudioContext||window.webkitAudioContext)();au.resume()}catch(e){}if(busy&&scanning&&!ctl.signal.aborted)return;scanning=true;run(scan,true)};
 $('bt').onclick=()=>{scanning=false;run(backtest)};
 $('stop').onclick=()=>{scanning=false;if(ctl)ctl.abort();save();render();$('st').textContent='Остановлено'};
 $('clr').onclick=()=>{H[tab]={};save();render()};
-render();
+load();render();
 </script></body></html>
